@@ -11,52 +11,68 @@ class WeatherService {
   static const String _cacheTimeKey = 'cache_time';
   static const int _cacheValidityMinutes = 30;
 
-  Future<Weather?> getCurrentWeather(String index, {bool forceFresh = false}) async {
+  Future<Weather?> getCurrentWeather(
+    String index, {
+    bool forceFresh = false,
+  }) async {
     try {
       // Convert index to coordinates
       final coords = IndexConverter.convert(index);
       final lat = coords['lat']!;
       final lon = coords['lon']!;
 
-      // If not forcing fresh data, check cache first (only for valid cache)
+      // If not forcing fresh data, return cached data if available (ignore expiry)
       if (!forceFresh) {
-        final cachedWeather = await _getCachedWeather();
+        final cachedWeather = await _getCachedWeather(ignoreExpiry: true);
         if (cachedWeather != null) {
+          print('Returning cached weather (ignoring expiry)'); // Debug
           return cachedWeather;
         }
       }
 
       // Make API call using assignment specification
       final url = Uri.parse(
-        '$_baseUrl/forecast?latitude=$lat&longitude=$lon&current_weather=true'
+        '$_baseUrl/forecast?latitude=$lat&longitude=$lon&current_weather=true',
       );
 
-      final response = await http.get(url).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () {
-          throw Exception('Request timed out');
-        },
-      );
+      final response = await http
+          .get(url)
+          .timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {
+              throw SocketException('Request timed out');
+            },
+          );
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
         final weather = Weather.fromJson(data, 0);
-        
+
         // Cache the result
         await _cacheWeather(weather);
-        
+
         return weather;
       } else {
         throw Exception('Failed to load weather data: ${response.statusCode}');
       }
-    } on SocketException {
+    } on SocketException catch (e) {
+      // When forcing fresh data, always throw to indicate network error
+      if (forceFresh) {
+        throw SocketException('No internet connection: ${e.message}');
+      }
       // Return cached data if available during network error
       final cachedWeather = await _getCachedWeather(ignoreExpiry: true);
       if (cachedWeather != null) {
         return cachedWeather;
       }
-      throw Exception('No internet connection and no cached data available');
+      throw SocketException(
+        'No internet connection and no cached data available',
+      );
     } catch (e) {
+      // When forcing fresh data, always throw to indicate error
+      if (forceFresh) {
+        throw Exception('Error fetching weather: $e');
+      }
       // Try cached data on any error
       final cachedWeather = await _getCachedWeather(ignoreExpiry: true);
       if (cachedWeather != null) {
@@ -73,15 +89,17 @@ class WeatherService {
       final lon = coords['lon']!;
 
       final url = Uri.parse(
-        '$_baseUrl/forecast?latitude=$lat&longitude=$lon&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,wind_speed_10m_max,weather_code&timezone=auto'
+        '$_baseUrl/forecast?latitude=$lat&longitude=$lon&hourly=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&daily=temperature_2m_max,wind_speed_10m_max,weather_code&timezone=auto',
       );
 
-      final response = await http.get(url).timeout(
-        const Duration(seconds: 15),
-        onTimeout: () {
-          throw Exception('Request timed out');
-        },
-      );
+      final response = await http
+          .get(url)
+          .timeout(
+            const Duration(seconds: 15),
+            onTimeout: () {
+              throw Exception('Request timed out');
+            },
+          );
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
@@ -101,7 +119,7 @@ class WeatherService {
       final prefs = await SharedPreferences.getInstance();
       final cachedData = prefs.getString(_cacheKey);
       final cacheTime = prefs.getInt(_cacheTimeKey);
-      
+
       if (cachedData != null && cacheTime != null) {
         if (ignoreExpiry || _isCacheValid(cacheTime)) {
           final data = json.decode(cachedData);
@@ -135,7 +153,7 @@ class WeatherService {
         'dateTime': weather.dateTime.toIso8601String(),
         'weatherCode': weather.weatherCode,
       };
-      
+
       await prefs.setString(_cacheKey, json.encode(weatherData));
       await prefs.setInt(_cacheTimeKey, DateTime.now().millisecondsSinceEpoch);
     } catch (e) {
